@@ -141,6 +141,14 @@ body.night .sun{background:radial-gradient(circle at 38% 34%,#ffffff,#dbe7f5 55%
  .controls button{width:auto;white-space:nowrap;margin:0;padding:8px 11px;font-size:12px}
  .credit{bottom:76px;right:14px}
 }
+.heroRefl{position:absolute;left:34px;top:0;z-index:5;pointer-events:none;opacity:.38;filter:blur(1.4px) url(#wobble);transform-origin:top left;
+ -webkit-mask-image:linear-gradient(180deg,#000 0,transparent 92%);mask-image:linear-gradient(180deg,#000 0,transparent 92%)}
+.heroRefl .eyebrow{font-size:11px;letter-spacing:.42em;color:#a7f3e4;font-weight:700}
+.heroRefl h1{font-family:Fraunces,Georgia,serif;font-style:italic;font-weight:560;font-size:clamp(42px,5.6vw,76px);line-height:1;color:#fdf6e9}
+.float.grab{cursor:grab}.float.grab:active{cursor:grabbing}
+.float.refract{filter:url(#wobbleSoft)}
+.dinoBtn.refract,.cloud.refract,.cactus.refract{filter:url(#wobbleSoft) drop-shadow(0 8px 14px rgba(0,35,60,.45))}
+@media(max-width:760px){.heroRefl{left:20px}.heroRefl h1{font-size:40px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 <div class="desktop" aria-hidden="true"><div class="stars"></div></div>
@@ -160,7 +168,12 @@ body.night .sun{background:radial-gradient(circle at 38% 34%,#ffffff,#dbe7f5 55%
    <div class="hero"><div class="eyebrow">OOPS · OFFLINE · HIGH TIDE</div><h1>The desert<br>became an ocean.</h1>
     <p>The whole offline page fell in — dinosaur, router and all. Change the time, stir the current, bring the signal back.</p></div>
 
+   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+    <filter id="wobble" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence id="wobT" type="fractalNoise" baseFrequency="0.012 0.09" numOctaves="2" seed="3" result="n"/><feDisplacementMap id="wobD" in="SourceGraphic" in2="n" scale="14"/></filter>
+    <filter id="wobbleSoft" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence id="wobT2" type="fractalNoise" baseFrequency="0.008 0.05" numOctaves="2" seed="7" result="n"/><feDisplacementMap id="wobD2" in="SourceGraphic" in2="n" scale="4"/></filter>
+   </defs></svg>
    <div class="tank" id="tank">
+    <div class="heroRefl" id="heroRefl" aria-hidden="true"><div class="eyebrow">OOPS · OFFLINE · HIGH TIDE</div><h1>The desert<br>became an ocean.</h1></div>
     <div class="sunpath"></div><div class="caustics"></div><div class="caustics b"></div><div class="rays"></div>
     <div class="sand"></div>
     <div class="rock" style="left:5%;width:140px;height:54px"></div>
@@ -265,22 +278,95 @@ setTime(18);
 var t0=Date.now();
 setInterval(function(){var s=(Date.now()-t0)/1e3|0;$("clock").textContent=String(s/60|0).padStart(2,"0")+":"+String(s%60).padStart(2,"0")},500);
 $("menuClock").textContent=new Date().toLocaleString("en-IN",{weekday:"short",day:"numeric",month:"short",hour:"numeric",minute:"2-digit"});
-/* ---------- buoyancy physics: every fallen piece floats on its own depth ---------- */
+/* ---------- buoyancy physics v10: springs, collisions, travelling wave, throw ----------
+   Lost-at-Sea behaviour, original code: pieces rest on buoyancy springs, a wave
+   travels across and throws each piece as it passes, shake tosses everything,
+   pieces collide and settle, drag grabs and throws a piece. */
 var floats=[].slice.call(document.querySelectorAll(".float")).map(function(el,i){
- return{el:el,depth:+el.dataset.depth||.5,phase:i*1.37,x:0,vx:0,rot:(i%3-1)*.8}});
-var current=0,currentV=0,waveAmp=1,weather="Calm";
+ var r=el.getBoundingClientRect();
+ return{el:el,depth:+el.dataset.depth||.5,phase:i*1.37,x:0,y:0,vx:0,vy:0,
+  rot:(i%3-1)*.8,vr:0,restRot:(i%3-1)*.8,rad:Math.max(26,Math.min(r.width,r.height)*.42),
+  cx:r.left+r.width/2,cy:r.top+r.height/2,grabbed:false};});
+var current=0,currentV=0,waveAmp=1,weather="Calm",frozen=false,waveFronts=[];
+var heroRefl=$("heroRefl"),wobD=$("wobD"),wobD2=$("wobD2"),wobT=$("wobT"),wobT2=$("wobT2");
+function refreshCenters(){floats.forEach(function(f){var r=f.el.getBoundingClientRect();
+ f.cx=r.left+r.width/2-f.x;f.cy=r.top+r.height/2-f.y;
+ f.rad=Math.max(24,Math.min(r.width,r.height)*.42)})}
+addEventListener("resize",function(){setTimeout(refreshCenters,60)});
+setTimeout(refreshCenters,400);
+var lastT=performance.now();
 function physics(now){
- var t=now/1e3;
- currentV+=(-current*.012-currentV*.06);current+=currentV;
+ var t=now/1e3,dt=Math.min(100,now-lastT)/16.7;lastT=now;
+ var damp=frozen?.86:.965,amp=frozen?.25:waveAmp;
+ currentV+=(-current*.014-currentV*.055)*dt;current+=currentV*dt;
+ /* travelling wave fronts throw pieces as they pass */
+ waveFronts=waveFronts.filter(function(w){return w.x>-160&&w.x<innerWidth+160});
+ waveFronts.forEach(function(w){var px=w.x;w.x+=w.speed*dt;
+  floats.forEach(function(f){if(f.grabbed||f.hit===w)return;
+   var fx=f.cx+f.x;
+   if((px<=fx&&w.x>=fx-40)||(px>=fx&&w.x<=fx+40)){f.hit=w;
+    f.vy-=w.power*(3.6+f.depth*4.2);f.vx+=w.dir*w.power*(1.8+f.depth*2.4);
+    f.vr+=(Math.random()-.5)*w.power*1.5;}})});
  floats.forEach(function(f){
-  var bob=Math.sin(t*(.7+f.depth*.5)+f.phase)*(3.5+f.depth*4.5)*waveAmp;
-  var drift=Math.sin(t*.32+f.phase*2)*4*f.depth+current*f.depth*26;
-  var rot=f.rot+Math.sin(t*.55+f.phase)*1.5*f.depth*waveAmp+current*f.depth*3;
-  f.el.style.transform="translate("+drift.toFixed(1)+"px,"+bob.toFixed(1)+"px) rotate("+rot.toFixed(2)+"deg)";
+  if(f.grabbed)return;
+  var k=.006+f.depth*.007; /* buoyancy spring to rest */
+  f.vy+=(-f.y*k+Math.sin(t*(.7+f.depth*.5)+f.phase)*.028*amp)*dt;
+  f.vx+=(-f.x*.004+current*f.depth*.16+Math.sin(t*.32+f.phase*2)*.012*f.depth)*dt;
+  f.vr+=((f.restRot-f.rot)*.01+Math.sin(t*.55+f.phase)*.006*f.depth*amp+current*f.depth*.02)*dt;
+  f.vx*=damp;f.vy*=damp;f.vr*=.94;
+  f.x+=f.vx*dt;f.y+=f.vy*dt;f.rot+=f.vr*dt;
+  f.x=Math.max(-90,Math.min(90,f.x));f.y=Math.max(-120,Math.min(70,f.y));
+  f.rot=Math.max(-16,Math.min(16,f.rot));
  });
+ /* soft collisions: pieces push apart and trade a little velocity */
+ for(var i=0;i<floats.length;i++)for(var j=i+1;j<floats.length;j++){
+  var a=floats[i],b=floats[j];
+  var dx=(b.cx+b.x)-(a.cx+a.x),dy=(b.cy+b.y)-(a.cy+a.y);
+  var d=Math.hypot(dx,dy),min=a.rad+b.rad;
+  if(d>0&&d<min){var push=(min-d)/min*.5,nx=dx/d,ny=dy/d;
+   if(!a.grabbed){a.x-=nx*push*3;a.y-=ny*push*3;a.vx-=nx*push*.35;a.vy-=ny*push*.35}
+   if(!b.grabbed){b.x+=nx*push*3;b.y+=ny*push*3;b.vx+=nx*push*.35;b.vy+=ny*push*.35}}}
+ floats.forEach(function(f){
+  f.el.style.transform="translate("+f.x.toFixed(1)+"px,"+f.y.toFixed(1)+"px) rotate("+f.rot.toFixed(2)+"deg)";});
+ /* hero reflection rides the surface: mirrored, skewed by current, wobble by wave */
+ if(heroRefl){var skew=current*7+Math.sin(t*.9)*1.4*amp;
+  heroRefl.style.transform="translateY("+(heroRefl.offsetHeight*.82+4)+"px) scaleY(-.82) skewX("+skew.toFixed(2)+"deg)";
+  heroRefl.style.opacity=(.22+.1*Math.abs(Math.sin(t*.7))*amp).toFixed(2);}
+ if(wobD){wobD.setAttribute("scale",(9+7*amp+Math.abs(current)*26).toFixed(1));
+  if(Math.floor(t*8)!==physics._s){physics._s=Math.floor(t*8);wobT.setAttribute("seed",String(3+Math.floor(t*2)%9));}}
+ if(wobD2){wobD2.setAttribute("scale",(1.1+1.1*amp+Math.abs(current)*5).toFixed(1));
+  wobT2.setAttribute("seed",String(7+Math.floor(t*1.4)%9));}
  requestAnimationFrame(physics);
 }
 if(!reduced)requestAnimationFrame(physics);
+/* grab and throw any fallen piece (except Try again, which stays a button) */
+floats.forEach(function(f){
+ if(f.el.id==="try"||f.el.classList.contains("ground")||f.el.classList.contains("dinoRefl"))return;
+ f.el.classList.add("grab");/* refraction lives on hero reflection only: per-piece SVG filters kill fps */
+ var sx=0,sy=0,ox=0,oy=0,lx2=0,ly2=0,lt2=0,moved=false;
+ f.el.addEventListener("pointerdown",function(e){
+  f.grabbed=true;moved=false;sx=e.clientX;sy=e.clientY;ox=f.x;oy=f.y;
+  lx2=e.clientX;ly2=e.clientY;lt2=performance.now();f.vx=f.vy=f.vr=0;
+  f.el.setPointerCapture&&e.pointerId!==undefined&&f.el.setPointerCapture(e.pointerId);});
+ f.el.addEventListener("pointermove",function(e){if(!f.grabbed)return;
+  var nx=ox+(e.clientX-sx),ny=oy+(e.clientY-sy);
+  if(Math.hypot(e.clientX-sx,e.clientY-sy)>6)moved=true;
+  var n=performance.now(),dtt=Math.max(8,n-lt2);
+  f.vx=(e.clientX-lx2)/dtt*16;f.vy=(e.clientY-ly2)/dtt*16;
+  lx2=e.clientX;ly2=e.clientY;lt2=n;
+  f.x=Math.max(-160,Math.min(160,nx));f.y=Math.max(-180,Math.min(110,ny));
+  f.rot=Math.max(-18,Math.min(18,f.vx*.9));});
+ function release(e){if(!f.grabbed)return;f.grabbed=false;
+  f.vr=f.vx*.14;
+  var r=tank.getBoundingClientRect();
+  ripple(e.clientX-r.left,Math.min(e.clientY-r.top,60),Math.abs(f.vy)>3);
+  if(moved){e.preventDefault();e.stopPropagation();
+   f.el.dataset.thrown=Date.now();}}
+ f.el.addEventListener("pointerup",release);
+ f.el.addEventListener("pointercancel",release);
+ f.el.addEventListener("click",function(e){
+  if(f.el.dataset.thrown&&Date.now()-+f.el.dataset.thrown<350){e.preventDefault();e.stopPropagation()}},true);
+});
 /* window tilt follows pointer, premium parallax */
 if(!reduced&&matchMedia("(hover:hover)").matches){
  addEventListener("pointermove",function(e){
@@ -339,15 +425,18 @@ tank.addEventListener("pointermove",function(e){if(!drag)return;var n=performanc
  currentV+=(e.clientX-lx)*.00045;lx=e.clientX;
  if(n-lt>55){var r=tank.getBoundingClientRect();ripple(e.clientX-r.left,e.clientY-r.top,false);lt=n}});
 addEventListener("pointerup",function(){drag=false});
-function slosh(p,dir){currentV+=.09*p*(dir||1);waveAmp=Math.max(waveAmp,1+p*.55);
- if(!reduced)gsap.to(window,{duration:2.2,ease:"power3.out",onUpdate:function(){},onComplete:function(){waveAmp=1}});
+function slosh(p,dir){dir=dir||1;currentV+=.09*p*dir;waveAmp=Math.max(waveAmp,1+p*.55);
+ waveFronts.push({x:dir>0?-80:innerWidth+80,speed:dir*(7+p*3.2),power:p,dir:dir});
  ripple(W*.24,15,true);setTimeout(function(){ripple(W*.72,13,true)},190);
- setTimeout(function(){waveAmp=1},2300)}
+ setTimeout(function(){waveAmp=weather==="Storm"?2.1:weather==="Rain"?1.45:1},2600)}
+function toss(p){floats.forEach(function(f){if(f.grabbed)return;
+ f.vy-=(2.6+Math.random()*4.2)*p*f.depth;f.vx+=(Math.random()-.5)*3.4*p;
+ f.vr+=(Math.random()-.5)*2.4*p});slosh(p,Math.random()<.5?-1:1)}
 
 /* ---------- shake the window/tab: water answers ---------- */
 var lastSX=window.screenX,lastSY=window.screenY,lastVX=0,lastMoveT=performance.now(),lastSloshT=0;
 function shakeSlosh(power,dir){var now=performance.now();if(now-lastSloshT<180)return;lastSloshT=now;
- slosh(Math.min(2.6,Math.max(.5,power)),dir||1)}
+ toss(Math.min(2.6,Math.max(.5,power)))}
 (function watchWindowMove(){requestAnimationFrame(watchWindowMove);if(reduced)return;
  var now=performance.now(),dt=Math.max(16,now-lastMoveT),dx=window.screenX-lastSX,dy=window.screenY-lastSY;
  if(dx||dy){var vx=dx/dt*16,vy=dy/dt*16,speed=Math.hypot(vx,vy);
@@ -380,7 +469,7 @@ if(window.DeviceMotionEvent){
   document.querySelector(".controls").appendChild(sb);
  }else addEventListener("devicemotion",onMotion)}
 window.__dinoOcean={slosh:slosh,shakeSlosh:shakeSlosh,
- state:function(){return{current:current,currentV:currentV,waveAmp:waveAmp}}};
+ state:function(){return{current:current,currentV:currentV,waveAmp:waveAmp,waves:waveFronts.map(function(w){return w.x}),floats:floats.map(function(f){return{x:f.x,y:f.y,vx:f.vx,vy:f.vy,rot:f.rot,cx:f.cx}})}}};
 
 $("wave").onclick=function(){slosh(1.7)};
 $("cta").onclick=function(){slosh(1.2)};
@@ -392,7 +481,7 @@ $("weather").onclick=function(){wi=(wi+1)%weathers.length;weather=weathers[wi];
  if(weather!=="Calm")slosh(weather==="Storm"?2.2:1.1)};
 var fr=$("freeze");
 fr.onclick=function(){var on=tank.classList.toggle("frozen");fr.textContent=on?"☀️ Thaw":"❄️ Freeze";fr.classList.toggle("on",on);
- if(on){weather="Calm";wi=0;$("weather").textContent="🌤️ Weather: Calm";$("weather").classList.remove("on");waveAmp=.35}
+ frozen=on;if(on){weather="Calm";wi=0;$("weather").textContent="🌤️ Weather: Calm";$("weather").classList.remove("on");waveAmp=.35}
  else waveAmp=1};
 $("level").oninput=function(e){tank.style.height=e.target.value+"%";$("tideVal").textContent=e.target.value+"%";resize()};
 $("ripple").oninput=function(e){strength=+e.target.value};
