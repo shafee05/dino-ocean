@@ -21,7 +21,7 @@ body.day .hud{color:#243447;text-shadow:none}body.day .hint{color:#243447;backgr
 </style></head><body>
 <canvas id="scene" aria-label="No internet dinosaur on a realistic sandy shore with ocean, trees and birds. Shake to move the sand and water."></canvas>
 <div class="hud"><span class="pill">● OFFLINE · <span id="clock">--:--</span></span>
-<h1>No internet</h1><p>The desert met the ocean. The dinosaur, the trees and the birds are still here, on real sand.</p>
+<h1>No internet</h1><p>The desert met the ocean. The dinosaur, the trees and the birds are still here, on real sand that flows, avalanches and settles grain by grain.</p>
 <p class="sub">Try: checking the cables, reconnecting Wi-Fi, or shaking the shore.</p></div>
 <div class="hint">Drag the sand · Shake the window / phone · Space = jump</div>
 <div class="controls">
@@ -35,20 +35,20 @@ body.day .hud{color:#243447;text-shadow:none}body.day .hint{color:#243447;backgr
 <script src="assets/gsap.min.js"></script>
 <script>
 const cv=document.getElementById('scene'),ctx=cv.getContext('2d');
-let W=0,H=0,DPR=1,t=0,theme='sunset',shakeEnergy=0,sandMoved=0,waterBoost=0,dinoJump=0,dinoVy=0;
+let W=0,H=0,DPR=1,t=0,theme='sunset',shakeEnergy=0,sandMoved=0,waterBoost=0,dinoJump=0,dinoVy=0,shakeDir=1,wetness=.55,avalanches=0;let wet=new Float32Array(320);
 const themes={
  day:{sky:['#f7fbff','#dff1ff','#bfe6f7'],sun:'#fff3b0',sunY:.20,sea:['#37b6c9','#12809b','#0a5d7d'],sand:['#f2d492','#e3b96f','#c99a52'],ink:'#535353',cloud:'rgba(255,255,255,.92)',label:'Sunset'},
  sunset:{sky:['#2b3a67','#b6536b','#f2a65a'],sun:'#ffd27d',sunY:.46,sea:['#2ea8b8','#146c8a','#0a4468'],sand:['#eec27f','#d9a45c','#b57f3e'],ink:'#3d3d3d',cloud:'rgba(255,214,190,.85)',label:'Night'},
  night:{sky:['#050914','#0d1b33','#17324f'],sun:'#f4f1de',sunY:.18,sea:['#166b84','#0b4768','#062c4a'],sand:['#c9a86a','#a67f47','#7d5c30'],ink:'#e8e8e8',cloud:'rgba(180,200,230,.35)',label:'Day'}};
 const order=['day','sunset','night'];
 // sand heightfield: columns of dune height (px above base)
-const COLS=180;let sand=new Float32Array(COLS),sandV=new Float32Array(COLS);
-function seedSand(){for(let i=0;i<COLS;i++){const x=i/COLS;sand[i]=26*Math.sin(x*9+1)+16*Math.sin(x*23)+34*Math.exp(-Math.pow((x-.72)*4.2,2))+20*Math.exp(-Math.pow((x-.18)*5,2));}}
+const COLS=320;let sand=new Float32Array(COLS),sandV=new Float32Array(COLS);
+function seedSand(){for(let i=0;i<COLS;i++){const x=i/COLS;sand[i]=24*Math.sin(x*7+1)+9*Math.sin(x*15)+4*Math.sin(x*31)+34*Math.exp(-Math.pow((x-.72)*4.2,2))+20*Math.exp(-Math.pow((x-.18)*5,2));}}
 seedSand();
 // grains
-const GRAINS=2600;let grains=[];
+const GRAINS=5200;let grains=[];
 function sandYAt(x){const amp=Math.min(1,W/900);const f=Math.max(0,Math.min(COLS-1,x/W*COLS)),i=Math.floor(f),fr=f-i;const h=sand[i]*(1-fr)+sand[Math.min(COLS-1,i+1)]*fr;return H*0.70-h*amp;}
-function seedGrains(){grains=[];for(let i=0;i<GRAINS;i++){const x=Math.random()*W;grains.push({x,y:sandYAt(x)+Math.random()*H*0.24,vx:0,vy:0,r:.7+Math.random()*1.7,s:Math.random()});}}
+function seedGrains(){grains=[];for(let i=0;i<GRAINS;i++){const x=Math.random()*W;const depth=Math.pow(Math.random(),1.7)*H*.26;grains.push({x,y:sandYAt(x)+depth,home:depth,vx:0,vy:0,r:.55+Math.random()*1.5,s:Math.random(),air:0,roll:0});}}
 // birds
 let birds=[];for(let i=0;i<9;i++)birds.push({x:Math.random(),y:.12+Math.random()*.24,v:.008+Math.random()*.014,ph:Math.random()*9,s:.7+Math.random()*.8});
 let fallenBirds=[{x:.30,r:-.4},{x:.58,r:.5},{x:.86,r:-.2}];
@@ -61,8 +61,9 @@ function clock(){const d=new Date();document.getElementById('clock').textContent
 
 function shake(power=1){shakeEnergy=Math.min(3,shakeEnergy+power);
  // granular: kick grains, avalanche heightfield
- for(const g of grains){if(Math.random()<.75){g.vx+=(Math.random()-.5)*7*power;g.vy-=Math.random()*4.2*power;}}
- for(let i=0;i<COLS;i++)sandV[i]+=(Math.random()-.5)*2.4*power;
+ shakeDir*=-1;
+ for(const g of grains){const surf=Math.max(0,1-g.home/(H*.16));if(Math.random()<.25+.7*surf){g.air=1;g.vx+=shakeDir*(1.5+Math.random()*5)*power*surf+(Math.random()-.5)*2;g.vy-=(Math.random()*Math.random()*5.5)*power*surf;}}
+ for(let i=0;i<COLS;i++){sandV[i]+=(Math.random()-.5)*1.7*power;wet[i]=Math.min(1,wet[i]+.25*power);}
  waterBoost=Math.min(3,waterBoost+power);
  for(const b of birds)b.y=Math.max(.06,b.y-.02*power);
 }
@@ -70,15 +71,19 @@ function stepSand(dt){
  // heightfield spring + avalanche diffusion (angle of repose)
  const before=sand.slice();
  for(let i=0;i<COLS;i++){sandV[i]*=.90;sand[i]+=sandV[i]*dt*8;}
- for(let k=0;k<3;k++)for(let i=1;i<COLS;i++){const d=sand[i]-sand[i-1],max=2.6;
-   if(d>max){const m=(d-max)*.32;sand[i]-=m;sand[i-1]+=m;sandMoved+=Math.abs(m);}
-   if(d<-max){const m=(-d-max)*.32;sand[i]+=m;sand[i-1]-=m;sandMoved+=Math.abs(m);}}
+ for(let k=0;k<5;k++)for(let i=1;i<COLS;i++){const d=sand[i]-sand[i-1],max=1.15+wet[i]*1.5; // dry flows at low repose, wet holds
+   if(Math.abs(d)>max){const m=(Math.abs(d)-max)*.30*Math.sign(d);sand[i]-=m;sand[i-1]+=m;sandMoved+=Math.abs(m);if(Math.abs(m)>.25)avalanches++;}}
  let moved=0;for(let i=0;i<COLS;i++)moved+=Math.abs(sand[i]-before[i]);sandMoved+=moved;
  // grains physics
- for(const g of grains){g.vy+=.32*dt*3;g.x+=g.vx*dt*3;g.y+=g.vy*dt*3;g.vx*=.94;
-   const floor=sandYAt(g.x)+ (g.s*H*0.22);
-   if(g.y>floor){g.y=floor;g.vy*=-.18;g.vx*=.7;if(Math.abs(g.vy)<.2)g.vy=0;}
+ for(const g of grains){const floor=sandYAt(g.x)+g.home;
+   if(g.air||g.y<floor-1){g.vy+=.55*dt;g.x+=g.vx*dt;g.y+=g.vy*dt;g.vx*=.985; // saltation arc
+     if(g.y>=floor){g.y=floor;g.air=0;g.vy=0;g.roll=g.vx;g.vx*=.45;}} // sand barely bounces, it rolls
+   else{const slope=(sandYAt(g.x+6)-sandYAt(g.x-6))/12;g.roll+=slope*1.9*dt;g.roll*=.90; // roll downhill
+     if(Math.abs(slope)>.06||Math.abs(g.roll)>.4){g.x+=g.roll*dt;sandMoved+=Math.abs(g.roll)*.02;}
+     g.y+=(floor-g.y)*.35;}
    if(g.x<0)g.x+=W;if(g.x>W)g.x-=W;}
+ wetness=Math.max(.25,Math.min(1,wetness+waterBoost*.004-.0012));
+ for(let i=0;i<COLS;i++)wet[i]=Math.max(wetness*.55,wet[i]*.998);
  shakeEnergy*=.965;waterBoost*=.985;
 }
 function drawBird(x,y,s,flap,ink){ctx.strokeStyle=ink;ctx.lineWidth=2.2*s;ctx.lineCap='round';ctx.beginPath();
@@ -161,12 +166,32 @@ function draw(){
  for(let x=0;x<=W;x+=10){const y=sandYAt(x)+6+Math.sin(x*.025+t*1.9)*(3+waterBoost*3);x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}ctx.stroke();
  ctx.strokeStyle='rgba(255,255,255,.45)';ctx.lineWidth=7;ctx.beginPath();
  for(let x=0;x<=W;x+=10){const y=sandYAt(x)+15+Math.sin(x*.02+t*1.4+2)*(4+waterBoost*3);x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}ctx.stroke();
- // sand ripple shading
- ctx.strokeStyle='rgba(120,82,38,.28)';ctx.lineWidth=1.6;
- for(let r=0;r<7;r++){ctx.beginPath();for(let x=0;x<=W;x+=18){const y=sandYAt(x)+30+r*34+Math.sin(x*.03+r*2.2)*4;x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}ctx.stroke();}
- // grains (real granular layer)
- for(const gr of grains){ctx.fillStyle=gr.s<.33?'rgba(255,236,190,.95)':gr.s<.66?'rgba(214,164,96,.95)':'rgba(150,104,52,.95)';
-  ctx.fillRect(gr.x,gr.y,gr.r,gr.r);}
+ // slope light/shade: faces toward sun bright, away dark (real dune relief)
+ for(let x=0;x<W;x+=10){const sl=(sandYAt(x+8)-sandYAt(x-8))/16;const l=Math.max(-1,Math.min(1,-sl*1.5));
+   ctx.fillStyle=l>0?`rgba(255,238,196,${l*.16})`:`rgba(96,58,22,${-l*.14})`;
+   ctx.beginPath();ctx.moveTo(x,sandYAt(x));ctx.lineTo(x+10,sandYAt(x+10));ctx.lineTo(x+10,H);ctx.lineTo(x,H);ctx.fill();}
+ // wet band: darker, saturated, glossy mirror strip at waterline, fades to dry
+ let wetG=ctx.createLinearGradient(0,H*.66,0,H*.86);wetG.addColorStop(0,'rgba(92,58,30,.52)');wetG.addColorStop(.55,'rgba(112,72,36,.30)');wetG.addColorStop(1,'rgba(112,72,36,0)');
+ ctx.fillStyle=wetG;ctx.beginPath();ctx.moveTo(0,sandYAt(0)-2);
+ for(let x=0;x<=W;x+=8)ctx.lineTo(x,sandYAt(x)-2);
+ for(let x=W;x>=0;x-=8)ctx.lineTo(x,sandYAt(x)+H*.20*wetness+18);
+ ctx.closePath();ctx.fill();
+ // wind ripples: fine asymmetric ridges, lit crest + shadow trough
+ for(let r=0;r<11;r++){const base=26+r*24;
+  ctx.strokeStyle='rgba(255,240,205,.20)';ctx.lineWidth=1.5;ctx.beginPath();
+  for(let x=0;x<=W;x+=14){const y=sandYAt(x)+base+Math.sin(x*.045+r*2.4)*3.2;x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}ctx.stroke();
+  ctx.strokeStyle='rgba(110,70,32,.17)';ctx.beginPath();
+  for(let x=0;x<=W;x+=14){const y=sandYAt(x)+base+3.4+Math.sin(x*.045+r*2.4)*3.2;x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}ctx.stroke();}
+ // grains: quartz pale / feldspar tan / dark mineral, wet grains darker, dry sparkle
+ for(const gr of grains){const wetHere=gr.home<H*.07;
+   ctx.fillStyle=wetHere?(gr.s<.5?'rgba(166,116,64,.95)':'rgba(120,80,42,.95)'):(gr.s<.3?'rgba(255,242,208,.98)':gr.s<.72?'rgba(222,176,106,.96)':'rgba(148,102,54,.96)');
+   ctx.fillRect(gr.x,gr.y,gr.r,gr.r);
+   if(!wetHere&&gr.s>.93&&Math.sin(t*4+gr.x)>.82){ctx.fillStyle='rgba(255,255,255,.95)';ctx.fillRect(gr.x,gr.y,1.6,1.6);}}
+ // airborne dust veil while shaking
+ if(shakeEnergy>.25){ctx.fillStyle=`rgba(238,205,150,${Math.min(.20,shakeEnergy*.07)})`;
+  ctx.beginPath();ctx.moveTo(0,sandYAt(0)-26*shakeEnergy);
+  for(let x=0;x<=W;x+=16)ctx.lineTo(x,sandYAt(x)-18*shakeEnergy+Math.sin(x*.03+t*6)*7*shakeEnergy);
+  for(let x=W;x>=0;x-=16)ctx.lineTo(x,sandYAt(x)+8);ctx.closePath();ctx.fill();}
  // pebbles & shells
  for(let i=0;i<46;i++){const x=((i*137.5)%100)/100*W,y=sandYAt(x)+22+((i*61)%90);
   ctx.fillStyle=i%3?'rgba(120,90,60,.8)':'rgba(255,240,220,.9)';ctx.beginPath();ctx.ellipse(x,y,4+(i%4),2.6,0,0,7);ctx.fill();}
@@ -203,7 +228,7 @@ cv.addEventListener('pointermove',e=>{if(!dragging)return;const dx=e.clientX-las
  dig(e.clientX,e.clientY,.7);});
 addEventListener('pointerup',()=>dragging=false);
 function dig(x,y,p){const ci=Math.round(x/W*COLS);
- for(let i=-8;i<=8;i++){const j=ci+i;if(j<0||j>=COLS)continue;sand[j]-=Math.cos(i/8*Math.PI/2)*3.2*p;sandV[j]-=.4*p;}
+ for(let i=-8;i<=8;i++){const j=ci+i;if(j<0||j>=COLS)continue;const c=Math.cos(i/8*Math.PI/2);sand[j]-=c*3.2*p;sandV[j]-=.4*p;const rim=ci+(i<0?-11:11);if(rim>=0&&rim<COLS)sand[rim]+=c*.55*p;}
  for(const g of grains){const d=Math.hypot(g.x-x,g.y-y);if(d<70){g.vx+=(g.x-x)/Math.max(8,d)*4*p;g.vy-=Math.random()*3*p;}}}
 addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(dinoJump===0)dinoVy=13;}});
 cv.addEventListener('dblclick',()=>{if(dinoJump===0)dinoVy=13;});
@@ -229,5 +254,5 @@ if(matchMedia('(pointer:coarse)').matches&&typeof DeviceMotionEvent!=='undefined
  b.onclick=async()=>{try{if(await DeviceMotionEvent.requestPermission()==='granted'){addEventListener('devicemotion',onMotion);b.textContent='Shake sensor on';}}catch(_){}};}
 else addEventListener('devicemotion',onMotion);
 if(window.gsap)gsap.from('.hud',{y:-26,opacity:0,duration:1,ease:'power3.out'});
-window.__v14={shake,setTheme,get state(){return{theme,sandMoved:Math.round(sandMoved),shakeEnergy:+shakeEnergy.toFixed(2),waterBoost:+waterBoost.toFixed(2),grains:GRAINS,birds:birds.length,fallenBirds:fallenBirds.length};}};
+window.__v15={shake,setTheme,get state(){return{theme,sandMoved:Math.round(sandMoved),shakeEnergy:+shakeEnergy.toFixed(2),waterBoost:+waterBoost.toFixed(2),grains:GRAINS,avalanches,wetness:+wetness.toFixed(2),birds:birds.length,fallenBirds:fallenBirds.length};}};
 </script></body></html>
